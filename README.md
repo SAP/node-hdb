@@ -24,6 +24,7 @@ Table of contents
 * [CESU-8 encoding support](#cesu-8-encoding-support)
 * [TCP Keepalive](#tcp-keepalive)
 * [Setting Session-Specific Client Information](#setting-session-specific-client-information)
+* [Dynatrace tracing](#dynatrace-tracing)
 * [Running tests](#running-tests)
 * [Running examples](#running-examples)
 
@@ -723,6 +724,21 @@ client.setClientInfo("EXAMPLEKEY2", "EXAMPLEVALUE2");
 Session variables set via the setClientInfo method will be sent to the server during the next execute, prepare, or fetch operation.
 
 
+Dynatrace tracing
+-----------------
+
+Executed SQL statements will be traced to Dynatrace by default when you have the Dynatrace OneAgent SDK installed and a Dynatrace trace already started.
+
+You must have a subscription to Dynatrace, have OneAgent installed on the machine running Node.js, and have the Dynatrace OneAgent SDK for Node.js module installed. See https://www.dynatrace.com/Information and https://www.npmjs.com/package/@dynatrace/oneagent-sdkInformation for more information.
+
+Use the dynatrace:false connection property value or the HDB_NODEJS_SKIP_DYNATRACE=1 environment variable value to disable tracing to Dynatrace. Use the dynatraceTenant connection property to change the Dynatrace Database name for executed statements.
+
+Dynatrace will only trace SQL database requests if they occur within another SDK trace. The [Dynatrace OneAgent SDK for Node.js documentation](https://www.npmjs.com/package/@dynatrace/oneagent-sdk#trace-sql-database-requests) states, "Please note that SQL database traces are only created if they occur within some other SDK trace (e.g. incoming remote call) or a OneAgent built-in trace (e.g. incoming web request)."
+
+If connect.prepare fails to prepare the statement, the error is traced to Dynatrace. Similarly, failed executes trace the error to Dynatrace.
+
+When a successful exec or execute is traced to Dynatrace, the number of rows returned is also traced. For a query, this is the number of rows in the result set and for a non-query (for example an insert or delete), this is the number of rows affected. For client.execute or statement.execute, if the query has more than 32 rows, rows returned is not traced since the actual number of rows is not known when the execute completes.
+
 Running tests
 -------------
 
@@ -760,6 +776,7 @@ For any examples you need a valid ```config.json``` in the ```test/db``` folder.
 - [app8](https://github.com/SAP/node-hdb/blob/master/examples/app8.js): Automatic reconnect when network connection is lost.
 - [app9](https://github.com/SAP/node-hdb/blob/master/examples/app9.js): Insert multiple rows with large images into a db table as one batch.
 - [app10](https://github.com/SAP/node-hdb/blob/master/examples/app10.js): Usage example of query option `nestTables`.
+- [app11](https://github.com/SAP/node-hdb/blob/master/examples/app11.js): Dynatrace tracing.
 - [call1](https://github.com/SAP/node-hdb/blob/master/examples/call1.js): Call stored procedure.
 - [call2](https://github.com/SAP/node-hdb/blob/master/examples/call2.js): Call stored procedure with lob input and output parameter.
 - [call3](https://github.com/SAP/node-hdb/blob/master/examples/call3.js): Call stored procedure with table as input parameter.

@@ -28,6 +28,10 @@ test-acceptance-coverage:
 	@NODE_ENV=test $(C8) $(C8_REPORTERS) $(MOCHA) \
 		-R $(MOCHA_REPORTER) -b	test/acceptance/*.js
 
+test-dynatrace:
+	@NODE_ENV=test $(MOCHA) \
+		-R $(MOCHA_REPORTER) -b test/acceptance/db.Dynatrace.js
+
 test-mock:
 	@HDB_MOCK=1 $(MAKE) -s test
 
