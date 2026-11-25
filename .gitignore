@@ -8,9 +8,6 @@ examples/test*.js
 npm-debug.log
 tmp
 /test/db/config.json*
-/test/db/.config.json*
-*~
-*.un~
 
 # claude
 CLAUDE.local.md
