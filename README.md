@@ -25,6 +25,7 @@ Table of contents
 * [TCP Keepalive](#tcp-keepalive)
 * [Setting Session-Specific Client Information](#setting-session-specific-client-information)
 * [Dynatrace tracing](#dynatrace-tracing)
+* [OpenTelemetry tracing](#opentelemetry-tracing)
 * [Running tests](#running-tests)
 * [Running examples](#running-examples)
 
@@ -733,11 +734,48 @@ You must have a subscription to Dynatrace, have OneAgent installed on the machin
 
 Use the dynatrace:false connection property value or the HDB_NODEJS_SKIP_DYNATRACE=1 environment variable value to disable tracing to Dynatrace. Use the dynatraceTenant connection property to change the Dynatrace Database name for executed statements.
 
+If both the @opentelemetry/api and @dynatrace/oneagent-sdk Node.js modules are already installed, then SQL statements will be traced to OpenTelemetry (using the @opentelemetry/api) and not to Dynatrace OneAgent. To force tracing to Dynatrace OneAgent in this case, specify the openTelemetry:false connection property value or set the HDB_NODEJS_SKIP_OPENTELEMETRY=1 environment variable value.
+
 Dynatrace will only trace SQL database requests if they occur within another SDK trace. The [Dynatrace OneAgent SDK for Node.js documentation](https://www.npmjs.com/package/@dynatrace/oneagent-sdk#trace-sql-database-requests) states, "Please note that SQL database traces are only created if they occur within some other SDK trace (e.g. incoming remote call) or a OneAgent built-in trace (e.g. incoming web request)."
 
-If connect.prepare fails to prepare the statement, the error is traced to Dynatrace. Similarly, failed executes trace the error to Dynatrace.
+If client.prepare fails to prepare the statement, the error is traced to Dynatrace. Similarly, failed executes trace the error to Dynatrace.
 
 When a successful exec or execute is traced to Dynatrace, the number of rows returned is also traced. For a query, this is the number of rows in the result set and for a non-query (for example an insert or delete), this is the number of rows affected. For client.execute or statement.execute, if the query has more than 32 rows, rows returned is not traced since the actual number of rows is not known when the execute completes.
+
+OpenTelemetry tracing
+-----------------
+
+Prepares, executes, commits, and rollbacks are traced to OpenTelemetry when you have the Node.js @opentelemetry/api module installed.
+
+Your application must also have created and configured the OpenTelemetry SDK for anything to be traced. For more information, see https://opentelemetry.io.
+
+If both the @opentelemetry/api and @dynatrace/oneagent-sdk Node.js modules are already installed, then SQL statements will be traced to OpenTelemetry (using the @opentelemetry/api) and not to Dynatrace OneAgent. To force tracing to Dynatrace OneAgent in this case, specify the openTelemetry:false connection property value or set the HDB_NODEJS_SKIP_OPENTELEMETRY=1 environment variable value.
+
+The openTelemetry:false connection property value or the HDB_NODEJS_SKIP_OPENTELEMETRY=1 environment variable value can be used to disable tracing to OpenTelemetry. The openTelemetryTenant connection property can be used to change the OpenTelemetry database name for executed statements.
+
+The following methods support tracing to OpenTelemetry:
+
+| Method name(s)  | OpenTelemetry span name (limited to 80 characters) |
+|-----------------|----------------------------------------------------|
+| client.prepare  | prepare - &lt;sql text&gt; |
+| client.exec, statement.exec | exec - &lt;sql text&gt; |
+| client.execute, statement.execute | execute - &lt;sql text&gt; |
+| client.commit   | commit |
+| client.rollback | rollback |
+
+The following span attributes are used:
+
+| Attribute               | Type   | Description |
+|-------------------------|--------|-------------|
+| db.namespace            | string | The value from the openTelemetryTenant connection property. This attribute is included only if the connection property is specified.
+| db.operation.name       | string | Values can be one of the following: prepare, exec, execute, commit, or rollback.
+| db.query.text           | string | For client.prepare and client.exec[ute], this is the SQL parameter value. For statement.exec[ute], this is the SQL parameter when the statement was prepared. <br> db.query.text is truncated to 1000 characters.
+| db.response.returned_rows | int  | For a query, this is the number of rows in the result set and for a non-query (for example, an insert or delete), this is the number of rows affected. For client.execute or statement.execute, if the query has more than 32 rows, rows returned is not included since the actual number of rows is not known when the execute completes.
+| db.response.status_code | string | If an error occurs, set to err.code. The first callback parameter is err.
+| db.system.name          | string | The database system name, 'sap.hana'.
+| server.address          | string | The hostname or IP address from the host connection property.
+| server.port             | int    | The port from the port connection property.
+
 
 Running tests
 -------------
@@ -777,6 +815,7 @@ For any examples you need a valid ```config.json``` in the ```test/db``` folder.
 - [app9](https://github.com/SAP/node-hdb/blob/master/examples/app9.js): Insert multiple rows with large images into a db table as one batch.
 - [app10](https://github.com/SAP/node-hdb/blob/master/examples/app10.js): Usage example of query option `nestTables`.
 - [app11](https://github.com/SAP/node-hdb/blob/master/examples/app11.js): Dynatrace tracing.
+- [app12](https://github.com/SAP/node-hdb/blob/master/examples/app12.js): OpenTelemetry tracing.
 - [call1](https://github.com/SAP/node-hdb/blob/master/examples/call1.js): Call stored procedure.
 - [call2](https://github.com/SAP/node-hdb/blob/master/examples/call2.js): Call stored procedure with lob input and output parameter.
 - [call3](https://github.com/SAP/node-hdb/blob/master/examples/call3.js): Call stored procedure with table as input parameter.

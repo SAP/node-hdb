@@ -13,7 +13,6 @@
 // language governing permissions and limitations under the License.
 'use strict';
 
-const util = require('util');
 const client = require('./client');
 const DynatraceSDK = require('@dynatrace/oneagent-sdk');
 const DynatraceAPI = DynatraceSDK.createInstance();
@@ -46,7 +45,7 @@ function doExecute(callback) {
         } else {
             client.prepare("SELECT 'myValue' FROM DUMMY", function(err, stmt) {
                 if(err) {
-                    gotError(err, client, callback);
+                    gotError(err, client, null, callback);
                 } else {
                     // this execute is traced to Dynatrace if Dynatrace is enabled
                     stmt.exec({rowsAsArray: true}, function(err, rows) {
