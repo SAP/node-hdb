@@ -82,6 +82,7 @@ Below is a major feature comparison chart between the two drivers:
 | Network Poll before Send                              |:heavy_check_mark:|:x:|
 | Advanced Tracing via external utility or environment variables |:heavy_check_mark:|:x:|
 | Tracing via environment variable to a file	        |:heavy_check_mark:|:heavy_check_mark:|
+| Tracing via Dynatrace or OpenTelemetry	        |:heavy_check_mark:|:heavy_check_mark:|
 | Promise support                                   |:heavy_check_mark:|:x:|
 | TypeScript support                                |:heavy_check_mark:|:x:|
 | Pure JavaScript package	                        |:x:               |:heavy_check_mark:|
@@ -751,7 +752,7 @@ Your application must also have created and configured the OpenTelemetry SDK for
 
 If both the @opentelemetry/api and @dynatrace/oneagent-sdk Node.js modules are already installed, then SQL statements will be traced to OpenTelemetry (using the @opentelemetry/api) and not to Dynatrace OneAgent. To force tracing to Dynatrace OneAgent in this case, specify the openTelemetry:false connection property value or set the HDB_NODEJS_SKIP_OPENTELEMETRY=1 environment variable value.
 
-The openTelemetry:false connection property value or the HDB_NODEJS_SKIP_OPENTELEMETRY=1 environment variable value can be used to disable tracing to OpenTelemetry. The openTelemetryTenant connection property can be used to change the OpenTelemetry database name for executed statements.
+The openTelemetry:false connection property value or the HDB_NODEJS_SKIP_OPENTELEMETRY=1 environment variable value can be used to disable tracing to OpenTelemetry. The openTelemetryTenant connection property can be used to change the OpenTelemetry database name for executed statements. The openTelemetrySanitize:false connection property value can be used to disable sanitization of traced SQL (see the db.query.text attribute below).
 
 The following methods support tracing to OpenTelemetry:
 
@@ -769,7 +770,7 @@ The following span attributes are used:
 |-------------------------|--------|-------------|
 | db.namespace            | string | The value from the openTelemetryTenant connection property. This attribute is included only if the connection property is specified.
 | db.operation.name       | string | Values can be one of the following: prepare, exec, execute, commit, or rollback.
-| db.query.text           | string | For client.prepare and client.exec[ute], this is the SQL parameter value. For statement.exec[ute], this is the SQL parameter when the statement was prepared. <br> db.query.text is truncated to 1000 characters.
+| db.query.text           | string | For client.prepare and client.exec[ute], this is the SQL parameter value. For statement.exec[ute], this is the SQL parameter when the statement was prepared. <br> Sanitization prevents sensitive strings or numbers in SQL statements from being traced. Statements already containing a '?' parameter are not sanitized. Otherwise literal strings, numbers and TRUE, FALSE values are replaced with ?, and comments are removed. The openTelemetrySanitize connection property can be used to disable sanitization. <br> db.query.text is truncated to 1000 characters, and SQL statements that are originally over 10,000 characters may have truncated sanitized values.
 | db.response.returned_rows | int  | For a query, this is the number of rows in the result set and for a non-query (for example, an insert or delete), this is the number of rows affected. For client.execute or statement.execute, if the query has more than 32 rows, rows returned is not included since the actual number of rows is not known when the execute completes.
 | db.response.status_code | string | If an error occurs, set to err.code. The first callback parameter is err.
 | db.system.name          | string | The database system name, 'sap.hana'.

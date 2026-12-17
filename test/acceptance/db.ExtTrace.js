@@ -113,33 +113,37 @@ describeExtTrace('db', function () {
 
   describeExtTrace('external trace', function () {
     it('should trace a prepared statement exec', function (done) {
-      var sql = 'SELECT 1 FROM DUMMY';
+      var sql =   'SELECT 1 FROM DUMMY';
+      var sqlOT = 'SELECT ? FROM DUMMY';
       var destInfo = getDestInfoForExtTrace();
-      var prepRet = client.prepare(sql, function (err, stmt) {
-        if (err) done(err);
-        verifyOpenTelData('prepare - ' + sql, destInfo, sql);
-        var execRet = stmt.exec([], function (err, rows) {
-          if (err) done(err);
+      var prepRet = client.prepare(sql, cbWrap(done, function (err, stmt) {
+        if (err) return done(err);
+        // verify that prepare returns this (client)
+        prepRet.should.equal(client);
+        verifyOpenTelData('prepare - ' + sqlOT, destInfo, sqlOT);
+        var execRet = stmt.exec([], cbWrap(done, function (err, rows) {
+          if (err) return done(err);
+          // verify that exec returns this (stmt)
+          execRet.should.equal(stmt);
           rows.should.have.length(1);
           rows[0]['1'].should.equal(1);
-          verifyOpenTelSpan('exec - ' + sql);
-          verifyExtTraceData(destInfo, sql, 1);
+          verifyOpenTelSpan('exec - ' + sqlOT);
+          verifyExtTraceData(destInfo, [sql, sqlOT], 1);
           cleanup(stmt, done);
-        });
-        // verify that exec returns this (stmt)
-        execRet.should.equal(stmt);
-      });
-      // verify that prepare returns this (client)
-      prepRet.should.equal(client);
+        }));
+      }));
     });
 
     it('should trace a client exec', function (done) {
       var destInfo = getDestInfoForExtTrace();
       var sql = 'SELECT TOP 10 * FROM OBJECTS';
-      var ret = client.exec(sql, function (err, rows) {
-        if (err) done(err);
+      var sqlOT = sql.replace("10", "?");
+      var ret = client.exec(sql, cbWrap(done, function (err, rows) {
+        if (err) return done(err);
+        // verify that exec returns this (client)
+        ret.should.equal(client);
         rows.should.have.length(10);
-        verifyOpenTelSpan('exec - ' + sql);
+        verifyOpenTelSpan('exec - ' + sqlOT);
         if(testOpenTel && isMockExtTraceEnabled()) {
             // test OpenTelemetry attribute names
             var got = mockExtTrace.getTraceData()[mockExtTrace.getLastTraceNum()];
@@ -147,46 +151,56 @@ describeExtTrace('db', function () {
             got.attrs['db.system.name'].should.equal('sap.hana');
             (got.attrs['db.namespace'] === undefined).should.be.ok;
             got.attrs['db.operation.name'].should.equal('exec');
-            got.attrs['db.query.text'].should.equal(sql);
+            got.attrs['db.query.text'].should.equal(sqlOT);
             got.attrs['db.response.returned_rows'].should.equal(10);
             got.attrs['server.port'].should.equal(destInfo.port);
             got.attrs['server.address'].should.equal(destInfo.host);
         }
-        verifyExtTraceData(destInfo, sql, 10);
+        verifyExtTraceData(destInfo, [sql, sqlOT], 10);
         done();
-      });
-      // verify that exec returns this (client)
-      ret.should.equal(client);
+      }));
     });
 
     it('should trace exec / prepare errors', function (done) {
       var destInfo = getDestInfoForExtTrace();
-      function testExecSqlSyntaxError(input) {
+      function testExecSqlSyntaxError(input, inputOT) {
+        let expectSQL = input;
+        if(inputOT === undefined) {
+          inputOT = input;
+        } else {
+          expectSQL = [input, inputOT];
+        }
         return function execError(cb) {
-          client.exec(input, function (err) {
+          client.exec(input, cbWrap(cb, function (err) {
             err.should.be.an.instanceOf(Error);
             // When the sql input is not a string, we log an empty string for the sql in the external trace
-            verifyOpenTelSpan((typeof input === 'string' ? 'exec - ' + input : 'exec'));
-            verifyExtTraceData(destInfo, typeof input === 'string' ? input : '', undefined, { code: 257 });
+            verifyOpenTelSpan((typeof inputOT === 'string' ? 'exec - ' + inputOT : 'exec'));
+            verifyExtTraceData(destInfo, typeof input === 'string' ? expectSQL : '', undefined, { code: 257 });
             cb();
-          })
+          }))
         }
       }
-      function testPrepareSqlSyntaxError(input) {
+      function testPrepareSqlSyntaxError(input, inputOT) {
+        let expectSQL = input;
+        if(inputOT === undefined) {
+          inputOT = input;
+        } else {
+          expectSQL = [input, inputOT];
+        }
         return function prepareError(cb) {
-          client.prepare(input, function (err, statement) {
+          client.prepare(input, cbWrap(cb, function (err, statement) {
             (!!statement).should.not.be.ok;
             err.should.be.an.instanceOf(Error);
-            verifyOpenTelSpan((typeof input === 'string' ? 'prepare - ' + input : 'prepare'));
-            verifyExtTraceData(destInfo, typeof input === 'string' ? input : '', undefined, { code: 257 });
+            verifyOpenTelSpan((typeof input === 'string' ? 'prepare - ' + inputOT : 'prepare'));
+            verifyExtTraceData(destInfo, typeof input === 'string' ? expectSQL : '', undefined, { code: 257 });
             cb();
-          })
+          }))
         }
       }
       function castError(cb) {
         var sql = 'SELECT CAST(? AS INT) FROM DUMMY';
-        client.prepare(sql, function (err, statement) {
-          if (err) cb(err);
+        client.prepare(sql, cbWrap(cb, function (err, statement) {
+          if (err) return cb(err);
           verifyOpenTelData('prepare - ' + sql, destInfo, sql);
           // Check server version since HANA 2 SPS05 gives a server error
           var version = db.getHANAFullVersion();
@@ -194,83 +208,88 @@ describeExtTrace('db', function () {
           var major = Number(versionSplit[0]);
           var revision = Number(versionSplit[2]);
           if (!(major == 2 && revision < 70)) {
-            statement.exec(['string to int cast'], function (err) {
+            statement.exec(['string to int cast'], cbWrap(cb, function (err) {
               err.should.be.an.instanceOf(Error);
               verifyOpenTelSpan('exec - ' + sql);
               verifyExtTraceData(destInfo, sql, undefined, {
                 message: 'Cannot set parameter at row: 1. Wrong input for INT type'
               });
               cleanup(statement, cb);
-            });
+            }));
           } else {
             // Skip part of test on pre HANA2sp7
             cb();
           }
-        });
+        }));
       }
 
-      async.series([testExecSqlSyntaxError('SELECT 2 SYNTAX ERROR'), testExecSqlSyntaxError([2]),
-        testExecSqlSyntaxError('SELECT * FROM /* SYNTAX ERROR */'),
-        testPrepareSqlSyntaxError('SELECT 3 SYNTAX ERROR'), testPrepareSqlSyntaxError([3]),
-        testPrepareSqlSyntaxError('SELECT /* SYNTAX ERROR */ FROM DUMMY'), castError], done);
+      async.series([testExecSqlSyntaxError('SELECT 2 SYNTAX ERROR', 'SELECT ? SYNTAX ERROR'),
+        testExecSqlSyntaxError([2]),
+        testExecSqlSyntaxError('SELECT * FROM /* SYNTAX ERROR */', 'SELECT * FROM '),
+        testPrepareSqlSyntaxError('SELECT 3 SYNTAX ERROR', 'SELECT ? SYNTAX ERROR'),
+        testPrepareSqlSyntaxError([3]),
+        testPrepareSqlSyntaxError('SELECT /* SYNTAX ERROR */ FROM DUMMY', 'SELECT  FROM DUMMY'),
+        castError], done);
     });
 
     it('should trace a statement exec unbound parameters error', function (done) {
       var destInfo = getDestInfoForExtTrace();
       var sql = 'SELECT ? FROM DUMMY';
-      client.prepare(sql, function (err, stmt) {
-        if (err) done(err);
+      client.prepare(sql, cbWrap(done, function (err, stmt) {
+        if (err) return done(err);
         verifyOpenTelData('prepare - ' + sql, destInfo, sql);
-        stmt.exec([], function (err, rows) {
+        stmt.exec([], cbWrap(done, function (err, rows) {
           err.should.be.an.instanceOf(Error);
           verifyOpenTelSpan('exec - ' + sql);
           verifyExtTraceData(destInfo, sql, undefined, { message: "Unbound parameters found." });
           cleanup(stmt, done);
-        });
-      });
+        }));
+      }));
     });
 
     it('should time an exec', function (done) {
       var destInfo = getDestInfoForExtTrace();
-      var sql = 'SELECT 2 FROM DUMMY';
-      client.prepare(sql, function (err, stmt) {
-        if (err) done(err);
-        verifyOpenTelData('prepare - ' + sql, destInfo, sql);
+      var sql =   'SELECT 2 FROM DUMMY';
+      var sqlOT = 'SELECT ? FROM DUMMY';
+      client.prepare(sql, cbWrap(done, function (err, stmt) {
+        if (err) return done(err);
+        verifyOpenTelData('prepare - ' + sqlOT, destInfo, sqlOT);
         var beforeExecTime = new Date();
-        stmt.exec([], function (err, rows) {
+        stmt.exec([], cbWrap(done, function (err, rows) {
           var afterExecTime = new Date();
-          if (err) done(err);
+          if (err) return done(err);
           rows.should.have.length(1);
           rows[0]['2'].should.equal(2);
           var elapsedExecTime = afterExecTime - beforeExecTime;
           verifyExtTraceRequestTime(Math.max(0, elapsedExecTime - 1000), elapsedExecTime);
-          verifyOpenTelSpan('exec - ' + sql);
-          verifyExtTraceData(destInfo, sql, 1);
+          verifyOpenTelSpan('exec - ' + sqlOT);
+          verifyExtTraceData(destInfo, [sql, sqlOT], 1);
           cleanup(stmt, done);
-        })
-      });
+        }))
+      }));
     });
 
     it('should time a 2 second procedure', function (done) {
       this.timeout(3000);
       var destInfo = getDestInfoForExtTrace();
       var sql = 'DO BEGIN CALL SQLSCRIPT_SYNC:SLEEP_SECONDS(2); END';
-      client.prepare(sql, function (err, stmt) {
-        if (err) done(err);
-        verifyOpenTelData('prepare - ' + sql, destInfo, sql);
+      var sqlOT = sql.replace('2', '?');
+      client.prepare(sql, cbWrap(done, function (err, stmt) {
+        if (err) return done(err);
+        verifyOpenTelData('prepare - ' + sqlOT, destInfo, sqlOT);
         var beforeExecTime = new Date();
-        stmt.exec([], function (err, params) {
+        stmt.exec([], cbWrap(done, function (err, params) {
           var afterExecTime = new Date();
-          if (err) done(err);
+          if (err) return done(err);
           var elapsedExecTime = afterExecTime - beforeExecTime;
           elapsedExecTime.should.be.aboveOrEqual(1900);
           verifyExtTraceRequestTime(Math.max(1900, elapsedExecTime - 1000), elapsedExecTime);
-          verifyOpenTelSpan('exec - ' + sql);
+          verifyOpenTelSpan('exec - ' + sqlOT);
           // This db call does not return any rows, so the behaviour is to not log any rowsReturned
-          verifyExtTraceData(destInfo, sql, undefined);
+          verifyExtTraceData(destInfo, [sql, sqlOT], undefined);
           cleanup(stmt, done);
-        });
-      });
+        }));
+      }));
     });
 
     it('should trace multiple exec with a statement', function (done) {
@@ -278,19 +297,19 @@ describeExtTrace('db', function () {
       var sql = 'SELECT ? FROM DUMMY';
       var statement;
       function prepare (cb) {
-        client.prepare(sql, function (err, ps) {
-          if (err) done(err);
+        client.prepare(sql, cbWrap(cb, function (err, ps) {
+          if (err) return cb(err);
           statement = ps;
           verifyOpenTelData('prepare - ' + sql, destInfo, sql);
-          cb(err);
-        });
+          cb();
+        }));
       }
       function testExecStatement(input) {
         return function execStatement(cb) {
           var beforeExecTime = new Date();
-          statement.exec(input, function (err, rows) {
+          statement.exec(input, cbWrap(cb, function (err, rows) {
             var afterExecTime = new Date();
-            if (err) done(err);
+            if (err) return cb(err);
             var elapsedExecTime = afterExecTime - beforeExecTime;
             verifyExtTraceRequestTime(Math.max(0, elapsedExecTime - 1000), elapsedExecTime);
             verifyOpenTelSpan('exec - ' + sql);
@@ -298,17 +317,17 @@ describeExtTrace('db', function () {
             rows.should.have.length(1);
             rows[0][':1'].should.equal(input[0]);
             cb();
-          });
+          }));
         };
       }
       // Test that commits are traced for OpenTelemetry, since auto commit is on
       // the commit has no effect
       function commit(cb) {
-        client.commit(function (err) {
-          if (err) done(err);
+        client.commit(cbWrap(cb, function (err) {
+          if (err) return cb(err);
           verifyOpenTelData('commit', destInfo);
           cb();
-        });
+        }));
       }
       function dropStatement(cb) {
         cleanup(statement, cb);
@@ -319,50 +338,52 @@ describeExtTrace('db', function () {
 
     it('should trace a client exec with 2k length sql', function (done) {
       var destInfo = getDestInfoForExtTrace();
-      var sql = "SELECT '" + 'A'.repeat(2000) + "' FROM DUMMY";
-      client.exec(sql, function (err, rows) {
-        if (err) done(err);
+      var sql = "SELECT 1 AS " + 'A'.repeat(2000) + " FROM DUMMY";
+      var sqlOT = sql.replace(1, '?');
+      client.exec(sql, cbWrap(done, function (err, rows) {
+        if (err) return done(err);
         rows.should.have.length(1);
         // Our extension/OpenTelemetry.js truncates the span name to 80 characters
         // and sql to 1000 chars.
         // Our extension/Dynatrace.js does not truncate sql since Dynatrace itself
         // sanitizes SQL and limits it to 1000 characters.
-        var sqlTrunc1000 = sql.substring(0, 999) + '…';
-        var spanNameTrunc80 = ("exec - " + sql).substring(0, 79) + '…';
+        var sqlTrunc1000OT = sqlOT.substring(0, 999) + '…';
+        var spanNameTrunc80 = ("exec - " + sqlOT).substring(0, 79) + '…';
         verifyOpenTelSpan(spanNameTrunc80);
-        verifyExtTraceData(destInfo, testOpenTel ? sqlTrunc1000 : sql, 1);
+        verifyExtTraceData(destInfo, [sql, sqlTrunc1000OT], 1);
         done();
-      });
+      }));
     });
 
     it('should trace a client execute with a result set with 10 rows', function (done) {
       var destInfo = getDestInfoForExtTrace();
       var sql = 'SELECT TOP 10 * FROM OBJECTS';
-      var ret = client.execute(sql, function (err, rs) {
-        if (err) done(err);
-        verifyOpenTelSpan('execute - ' + sql);
-        verifyExtTraceData(destInfo, sql, 10);
-        rs.fetch(function (err, rows) {
-          if (err) done(err);
+      var sqlOT = sql.replace(10, '?');
+      var ret = client.execute(sql, cbWrap(done, function (err, rs) {
+        if (err) return done(err);
+        // verify that execute returns this (client)
+        ret.should.equal(client);
+        verifyOpenTelSpan('execute - ' + sqlOT);
+        verifyExtTraceData(destInfo, [sql, sqlOT], 10);
+        rs.fetch(cbWrap(done, function (err, rows) {
+          if (err) return done(err);
           rows.should.have.length(10);
           if (!rs.closed) {
             rs.close();
           }
           done();
-        });
-      });
-      // verify that execute returns this (client)
-      ret.should.equal(client);
+        }));
+      }));
     });
 
     function testExtTraceExecuteNRows(numRows, cb) {
       var destInfo = getDestInfoForExtTrace();
       var sql = 'SELECT TOP ? * FROM OBJECTS';
-      client.prepare(sql, function (err, stmt) {
-        if (err) cb(err);
+      client.prepare(sql, cbWrap(cb, function (err, stmt) {
+        if (err) return cb(err);
         verifyOpenTelData('prepare - ' + sql, destInfo, sql);
-        stmt.execute([numRows], function (err, rs) {
-          if (err) cb(err);
+        stmt.execute([numRows], cbWrap(cb, function (err, rs) {
+          if (err) return cb(err);
           // FYI, we define the ExtTrace end as when the execute callback is called
           // If there are more than 32 rows, we don't know the number of rows returned
           // because we only know the actual number of rows when we've received the last
@@ -370,16 +391,16 @@ describeExtTrace('db', function () {
           const expectedNumRows = (numRows > 32) ? undefined : numRows;
           verifyOpenTelSpan('execute - ' + sql);
           verifyExtTraceData(destInfo, sql, expectedNumRows);
-          rs.fetch(function (err, rows) {
-            if (err) cb(err);
+          rs.fetch(cbWrap(cb, function (err, rows) {
+            if (err) return cb(err);
             rows.should.have.length(numRows);
             if (!rs.closed) {
               rs.close();
             }
             cleanup(stmt, cb);
-          });
-        })
-      });
+          }));
+        }))
+      }));
     }
 
     it('should trace a statement execute with a result set with 1 row', function (done) {
@@ -393,24 +414,25 @@ describeExtTrace('db', function () {
     });
     it('should trace a statement execute with a result set with 0 rows', function (done) {
       var destInfo = getDestInfoForExtTrace();
-      var sql = 'SELECT 3 FROM DUMMY WHERE 1 = 0';
-      client.prepare(sql, function (err, stmt) {
-        if (err) done(err);
-        verifyOpenTelData('prepare - ' + sql, destInfo, sql);
-        stmt.execute([], function (err, rs) {
-          if (err) done(err);
-          verifyOpenTelSpan('execute - ' + sql);
-          verifyExtTraceData(destInfo, sql, 0);
-          rs.fetch(function (err, rows) {
-            if (err) done(err);
+      var sql   = 'SELECT 3 FROM DUMMY WHERE 1 = 0';
+      var sqlOT = 'SELECT ? FROM DUMMY WHERE ? = ?';
+      client.prepare(sql, cbWrap(done, function (err, stmt) {
+        if (err) return done(err);
+        verifyOpenTelData('prepare - ' + sqlOT, destInfo, sqlOT);
+        stmt.execute([], cbWrap(done, function (err, rs) {
+          if (err) return done(err);
+          verifyOpenTelSpan('execute - ' + sqlOT);
+          verifyExtTraceData(destInfo, [sql, sqlOT], 0);
+          rs.fetch(cbWrap(done, function (err, rows) {
+            if (err) return done(err);
             rows.should.have.length(0);
             if (!rs.closed) {
               rs.close();
             }
             cleanup(stmt, done);
-          });
-        })
-      });
+          }));
+        }))
+      }));
     });
 
     it('should trace multiple execute with a statement', function (done) {
@@ -425,19 +447,19 @@ describeExtTrace('db', function () {
         cb();
       }
       function prepare (cb) {
-        client.prepare(sql, function (err, ps) {
-          if (err) done(err);
+        client.prepare(sql, cbWrap(cb, function (err, ps) {
+          if (err) return cb(err);
           statement = ps;
           verifyOpenTelData('prepare - ' + sql, destInfo, sql);
           cb(err);
-        });
+        }));
       }
       function testExecuteStatement(input, expectedRows) {
         return function executeStatement(cb) {
           var beforeExecTime = new Date();
-          statement.execute(input, function (err, rs) {
+          statement.execute(input, cbWrap(cb, function (err, rs) {
             var afterExecTime = new Date();
-            if (err) done(err);
+            if (err) return cb(err);
             var elapsedExecTime = afterExecTime - beforeExecTime;
             if (isMockExtTraceEnabled()) {
               Object.keys(mockExtTrace.getTraceData()).should.have.length(1);
@@ -445,24 +467,25 @@ describeExtTrace('db', function () {
             verifyExtTraceRequestTime(Math.max(0, elapsedExecTime - 1000), elapsedExecTime);
             verifyOpenTelSpan('execute - ' + sql);
             verifyExtTraceData(destInfo, sql, expectedRows.length);
-            rs.fetch(function (err, rows) {
+            rs.fetch(cbWrap(cb, function (err, rows) {
+              if (err) return cb(err);
               rows.should.eql(expectedRows);
               if (!rs.closed) {
                 rs.close();
               }
               cb();
-            })
-          });
+            }))
+          }));
         };
       }
       // Test that rollbacks are traced for OpenTelemetry, since auto commit is on
       // the rollback has no effect
       function rollback(cb) {
-        client.rollback(function (err) {
-          if (err) done(err);
+        client.rollback(cbWrap(cb, function (err) {
+          if (err) return cb(err);
           verifyOpenTelData('rollback', destInfo);
           cb();
-        });
+        }));
       }
       function dropStatement(cb) {
         cleanup(statement, cb);
@@ -481,13 +504,13 @@ describeExtTrace('db', function () {
                    SELECT TOP 10 * FROM OBJECTS;
                    SELECT 'A' AS A FROM DUMMY;
                  END`;
-      client.prepare(sql, function (err, stmt) {
-        if (err) done(err);
+      client.prepare(sql, cbWrap(done, function (err, stmt) {
+        if (err) return done(err);
         // Our extension/OpenTelemetry.js truncates the span name to 80 characters
         var spanPrepName80 = ("prepare - " + sql).substring(0, 79) + '…';
         verifyOpenTelData(spanPrepName80, destInfo, sql);
-        stmt.exec([1], function (err, params, objRows, dummyRows) {
-          if (err) done(err);
+        stmt.exec([1], cbWrap(done, function (err, params, objRows, dummyRows) {
+          if (err) return done(err);
           params.should.eql({ P2: 2, P3: 3 });
           objRows.should.have.length(10);
           dummyRows.should.have.length(1);
@@ -497,8 +520,8 @@ describeExtTrace('db', function () {
           // of the first rows result (not object parameters)
           verifyExtTraceData(destInfo, sql, 10);
           cleanup(stmt, done);
-        });
-      });
+        }));
+      }));
     });
 
     it('should disable Dynatrace / OpenTelemetry with environment variable', function (done) {
@@ -542,6 +565,8 @@ describeExtTrace('db', function () {
           var execRet = nonExtTraceClient.exec(sql, function (err, rows) {
             if (err) return nonExtTraceDB.end(() => done(err));
             try {
+              // verify that exec returns this (client)
+              execRet.should.equal(nonExtTraceClient);
               rows.should.have.length(1);
               Object.keys(mockExtTrace.getTraceData()).length.should.equal(0);
             } catch (e) {
@@ -566,8 +591,6 @@ describeExtTrace('db', function () {
               nonExtTraceDB.end(() => done(assertionError));
             });
           });
-          // verify that exec returns this (client)
-          execRet.should.equal(nonExtTraceClient);
         });
       }
     });
@@ -575,7 +598,8 @@ describeExtTrace('db', function () {
     it('should configure a dynatraceTenant / openTelemetryTenant option', function (done) {
       var tenantName = 'ExternalTraceTenant';
       var destInfo = getDestInfoForExtTrace(tenantName);
-      var sql = 'SELECT 1 FROM DUMMY';
+      var sql   = 'SELECT 1 FROM DUMMY';
+      var sqlOT = 'SELECT ? FROM DUMMY';
       if (isMockExtTraceEnabled()) {
         mockExtTrace.clearTraceData();
       }
@@ -594,8 +618,8 @@ describeExtTrace('db', function () {
           if (err) return tenantDB.end(() => done(err));
           let assertionError;
           try {
-            verifyOpenTelSpan('exec - ' + sql);
-            verifyExtTraceData(destInfo, sql, 1);
+            verifyOpenTelSpan('exec - ' + sqlOT);
+            verifyExtTraceData(destInfo, [sql, sqlOT], 1);
           } catch (e) {
             assertionError = e;
           }
@@ -612,7 +636,8 @@ describeExtTrace('db', function () {
         this.skip();
       } else {
         var destInfo = getDestInfoForExtTrace();
-        var sql = 'SELECT 1 FROM DUMMY';
+        var sql   = 'SELECT 1 FROM DUMMY';
+        var sqlOT = 'SELECT ? FROM DUMMY';
         var noPreferenceDB = require('../db')({dynatrace: true, openTelemetry: true});
         noPreferenceDB.init(function (err) {
           if (err) return done(err);
@@ -625,7 +650,7 @@ describeExtTrace('db', function () {
               if (testOpenTel) {
                 // ensure we traced to OpenTelemetry even though Dynatrace was available
                 Object.keys(mockExtTrace.getTraceData()).length.should.equal(1);
-                verifyOpenTelData('exec - ' + sql, destInfo, sql, 1);
+                verifyOpenTelData('exec - ' + sqlOT, destInfo, sqlOT, 1);
               } else {
                 // since OpenTelemetry was available, we should have no Dynatrace data
                 Object.keys(mockExtTrace.getTraceData()).length.should.equal(0);
@@ -635,6 +660,85 @@ describeExtTrace('db', function () {
             }
             noPreferenceDB.end(() => done(assertionError));
           });
+        });
+      }
+    });
+
+    it('default sanitize', function(done) {
+      if (!isMockExtTraceEnabled()) {
+        this.skip();
+      } else {
+        mockExtTrace.clearTraceData();
+        var destInfo = getDestInfoForExtTrace();
+        var sql1 = "SELECT-1,N'string' FROM DUMMY";
+        var traceSql1 = openTelAPI ? "SELECT?,? FROM DUMMY" : sql1;
+        client.exec(sql1, {rowsAsArray: true}, cbWrap(done, function(err, rs) {
+          if (err) return done(err);
+          rs.should.have.length(1);
+          rs[0].should.eql([-1, "string"]);
+          verifyExtTraceData(destInfo, traceSql1, 1);
+          mockExtTrace.clearTraceData();
+          var sql2 = "SELECT (-1)-1 FROM DUMMY WHERE +1=+1";
+          var traceSql2 = openTelAPI ? "SELECT (?)-? FROM DUMMY WHERE ?=?" : sql2;
+          client.prepare(sql2, cbWrap(done, function(err, stmt) {
+            if (err) return done(err);
+            if(openTelAPI) {
+              verifyOpenTelSpan('prepare - ' + traceSql2);
+              verifyExtTraceData(destInfo, traceSql2);
+            } // else Dynatrace doesn't trace prepare
+            mockExtTrace.clearTraceData();
+            stmt.exec(undefined, {rowsAsArray: true}, cbWrap(done, function(err, rs) {
+              if (err) return done(err);
+              rs.should.have.length(1);
+              rs[0].should.eql([-2]);
+              verifyExtTraceData(destInfo, traceSql2, 1);
+              cleanup(stmt, done);
+            }));
+          }));
+        }));
+      };
+    });
+
+    it('disable sanitize', function(done) {
+      if (!isMockExtTraceEnabled() || !openTelAPI) {
+        this.skip();
+      } else {
+        mockExtTrace.clearTraceData();
+        var destInfo = getDestInfoForExtTrace();
+        var sql1 = "SELECT-1,N'string' FROM DUMMY";
+        var sql2 = "SELECT (-1)-1 FROM DUMMY WHERE +1=+1";
+        var sanitizeDisabledDB = require('../db')({openTelemetrySanitize: false, dynatrace: false});
+        sanitizeDisabledDB.init(function(err) {
+          if (err) return done(err);
+          var sanitizeDisabledClient = sanitizeDisabledDB.client;
+          function doneAndClose(err) {
+            sanitizeDisabledDB.end(() => done(err));
+          }
+          sanitizeDisabledClient.exec(sql1, {rowsAsArray: true}, cbWrap(doneAndClose, function(err, rs) {
+            if (err) return doneAndClose(err);
+            rs.should.have.length(1);
+            rs[0].should.eql([-1, "string"]);
+            // With sanitization disabled, the SQL should be unchanged (no ? replacement)
+            verifyExtTraceData(destInfo, sql1, 1);
+            mockExtTrace.clearTraceData();
+            sanitizeDisabledClient.prepare(sql2, cbWrap(doneAndClose, function(err, stmt) {
+              if (err) return doneAndClose(err);
+              // With sanitization disabled, prepare should trace the original SQL
+              verifyOpenTelSpan('prepare - ' + sql2);
+              verifyExtTraceData(destInfo, sql2);
+              mockExtTrace.clearTraceData();
+              stmt.exec(undefined, {rowsAsArray: true}, cbWrap(doneAndClose, function(err, rs) {
+                if (err) {
+                  cleanup(stmt, () => doneAndClose(err));
+                  return;
+                }
+                rs.should.have.length(1);
+                rs[0].should.eql([-2]);
+                verifyExtTraceData(destInfo, sql2, 1);
+                cleanup(stmt, doneAndClose);
+              }));
+            }));
+          }));
         });
       }
     });
@@ -659,43 +763,45 @@ describeExtTrace('db', function () {
       it('should trace a client insert', function (done) {
         var destInfo = getDestInfoForExtTrace();
         var sql = 'INSERT INTO TEST_EXT_TRACE VALUES(1)';
-        client.exec(sql, function (err, rowsAffected) {
-          if (err) done(err);
+        var sqlOT = sql.replace('1', '?');
+        client.exec(sql, cbWrap(done, function (err, rowsAffected) {
+          if (err) return done(err);
           rowsAffected.should.equal(1);
-          verifyOpenTelSpan('exec - ' + sql);
+          verifyOpenTelSpan('exec - ' + sqlOT);
           // Trace rows affected as rows returned
-          verifyExtTraceData(destInfo, sql, 1);
-          client.exec('SELECT COUNT(*) FROM TEST_EXT_TRACE', {rowsAsArray: true}, function (err, rows) {
-            if (err) done(err);
+          verifyExtTraceData(destInfo, [sql, sqlOT], 1);
+          client.exec('SELECT COUNT(*) FROM TEST_EXT_TRACE', {rowsAsArray: true}, cbWrap(done, function (err, rows) {
+            if (err) return done(err);
             rows[0][0].should.equal(1);
             done();
-          });
-        });
+          }));
+        }));
       });
 
       it('should trace a prepared statement delete', function (done) {
         var destInfo = getDestInfoForExtTrace();
         var sql = 'DELETE FROM TEST_EXT_TRACE';
-        client.exec('INSERT INTO TEST_EXT_TRACE VALUES(1)', function (err, rowsAffected) {
-          if (err) done(err);
-          client.exec('INSERT INTO TEST_EXT_TRACE VALUES(2)', function (err, rowsAffected) {
-            if (err) done(err);
-            client.prepare(sql, function (err, stmt) {
-              if (err) done(err);
+        client.exec('INSERT INTO TEST_EXT_TRACE VALUES(1)', cbWrap(done, function (err, rowsAffected) {
+          if (err) return done(err);
+          client.exec('INSERT INTO TEST_EXT_TRACE VALUES(2)', cbWrap(done, function (err, rowsAffected) {
+            if (err) return done(err);
+            client.prepare(sql, cbWrap(done, function (err, stmt) {
+              if (err) return done(err);
               verifyOpenTelData('prepare - ' + sql, destInfo, sql);
-              stmt.exec([], function (err, rowsAffected) {
+              stmt.exec([], cbWrap(done, function (err, rowsAffected) {
+                if (err) return done(err);
                 rowsAffected.should.equal(2);
                 verifyOpenTelSpan('exec - ' + sql);
                 verifyExtTraceData(destInfo, sql, 2);
-                client.exec('SELECT COUNT(*) FROM TEST_EXT_TRACE', {rowsAsArray: true}, function (err, rows) {
-                  if (err) done(err);
+                client.exec('SELECT COUNT(*) FROM TEST_EXT_TRACE', {rowsAsArray: true}, cbWrap(done, function (err, rows) {
+                  if (err) return done(err);
                   rows[0][0].should.equal(0);
                   cleanup(stmt, done);
-                });
-              });
-            });
-          });
-        });
+                }));
+              }));
+            }));
+          }));
+        }));
       });
 
       function testStatementBatchInsert(useExec, done) {
@@ -704,27 +810,27 @@ describeExtTrace('db', function () {
         var statement;
 
         function validateInsert(err, rowsAffected) {
-          if (err) done(err);
+          if (err) return done(err);
           rowsAffected.should.eql([1, 1, 1, 1]);
           verifyOpenTelSpan((useExec ? 'exec' : 'execute') + ' - ' + sql);
           verifyExtTraceData(destInfo, sql, 4);
-          client.exec('SELECT COUNT(*) FROM TEST_EXT_TRACE', {rowsAsArray: true}, function (err, rows) {
-            if (err) done(err);
+          client.exec('SELECT COUNT(*) FROM TEST_EXT_TRACE', {rowsAsArray: true}, cbWrap(done, function (err, rows) {
+            if (err) return done(err);
             rows[0][0].should.equal(4);
             cleanup(statement, done);
-          });
+          }));
         }
 
-        client.prepare(sql, function (err, stmt) {
-          if (err) done(err);
+        client.prepare(sql, cbWrap(done, function (err, stmt) {
+          if (err) return done(err);
           verifyOpenTelData('prepare - ' + sql, destInfo, sql);
           statement = stmt;
           if (useExec) {
-            statement.exec([[1], [2], [3], [4]], validateInsert);
+            statement.exec([[1], [2], [3], [4]], cbWrap(done, validateInsert));
           } else {
-            statement.execute([[1], [2], [3], [4]], validateInsert);
+            statement.execute([[1], [2], [3], [4]], cbWrap(done, validateInsert));
           }
-        });
+        }));
       }
 
       it('should trace a statement batch exec', function (done) {
@@ -738,10 +844,10 @@ describeExtTrace('db', function () {
       it('should trace a statement batch exec error', function (done) {
         var destInfo = getDestInfoForExtTrace();
         var sql = 'INSERT INTO TEST_EXT_TRACE VALUES(?)';
-        client.prepare(sql, function (err, stmt) {
-          if (err) done(err);
+        client.prepare(sql, cbWrap(done, function (err, stmt) {
+          if (err) return done(err);
           verifyOpenTelData('prepare - ' + sql, destInfo, sql);
-          stmt.exec([['string going to int column'], ['2']], function (err, rowsAffected) {
+          stmt.exec([['string going to int column'], ['2']], cbWrap(done, function (err, rowsAffected) {
             err.should.be.an.instanceOf(Error);
             (!!rowsAffected).should.not.be.ok;
             verifyOpenTelSpan('exec - ' + sql);
@@ -749,8 +855,8 @@ describeExtTrace('db', function () {
               message: 'Cannot set parameter at row: 1. Wrong input for INT type'
             });
             cleanup(stmt, done);
-          });
-        });
+          }));
+        }));
       });
     });
   });
@@ -759,6 +865,18 @@ describeExtTrace('db', function () {
     return { host: client.get('host'), port: client.get('port'), tenant: tenant };
   }
 });
+
+// Wraps an async callback so that any thrown assertion error is routed to done(e)
+// rather than escaping into the socket receive chain (which would stall the queue).
+function cbWrap(done, fn) {
+  return function (...args) {
+    try {
+      fn(...args);
+    } catch (e) {
+      done(e);
+    }
+  };
+}
 
 // Verifies mock ext trace data and clears the trace data afterward
 function verifyExtTraceData(destInfo, sql, expectedRowsReturned, expectedError) {
@@ -782,6 +900,10 @@ function verifyExtTraceData(destInfo, sql, expectedRowsReturned, expectedError) 
         got.dbInfo.host.should.eql(destInfo.host);
         got.dbInfo.port.should.eql(Number(destInfo.port));
         if (sql !== undefined) {
+          if(Array.isArray(sql)) {
+            // for OpenTel compare against sanitized SQL
+            sql = testOpenTel ? sql[1] : sql[0];
+          }
           got.sql.should.eql(sql);
         } else {
           (got.sql === undefined).should.be.ok;

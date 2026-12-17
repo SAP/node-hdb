@@ -45,6 +45,234 @@ function isOpenTelemetryEnabled() {
     return true;
 }
 
+// sanitizeSQL(sql) scans the given sql string, and returns a sanitized version:
+//   String, number and boolean literals are replaced with ?
+//   Comments are removed (both -- and /* */ styles)
+// The original sql string is returned if it already contains a ? (assume already parameterized)
+// Example of numbers handled: 123, -45.67, .89, +0.1, 1.23E4, 5.67e-8, 0x123abc
+// The function scans the input SQL from start to end, and handles edge cases
+// such as comments inside strings or identifiers, numbers inside identifiers,
+// and attempts to disambiguate + and - immediately before numbers.
+// Note that strings can escape a quote with two quotes, and double quoted identifiers
+// and also escape a double quote with two double quotes.
+
+// values must be in upper case
+const _keywordsNextPlusMinusIsPartOfNumber = new Set(['SELECT', 'WHERE', 'AND', 'OR', 'NOT', 'ON', 'BETWEEN', 'CASE', 'WHEN', 'THEN', 'ELSE', 'DEFAULT']);
+const _trueFalseKeywords = new Set(['TRUE', 'FALSE']);
+const _stringTypePrefixes = new Set(['N', 'X', 'DATE', 'TIME', 'TIMESTAMP']);
+
+// SQLSanitizer class is used to implement the sanitizeSQL function.
+class SQLSanitizer {
+    constructor(sql) {
+        this.sql = sql;
+        this.result = ''; // build up the sanitized SQL here. Make as few appends as possible to reduce maximum memory usage
+        this.i = 0; // index into sql
+        this.iToAppendToResult = 0; // start index into sql we need to appended to result. We only do append to result and reset this when result needs to differ from sql.
+        this.lastIdentifier = undefined; // unquoted identifier immediately before current position
+        this.lastTokenValueOrIdentifier = false; // true if the last token was a value, identifier or ')' (used to determine if a + or - is part of a number or a binary operator)
+    }
+
+    _isWhitespace(char) {
+        return(char === ' ' || char === '\t' || char === '\n' || char === '\r');
+    }
+
+    _scanQuotedString(quoteChar) {
+        // in a quoted string/identifier (with single or double quotes)
+        const copyToResult = quoteChar === '"';
+        if(!copyToResult) {
+            // copy sql before the quote, then append ?
+            this.result += this.sql.slice(this.iToAppendToResult, this.i);
+            if(this.lastIdentifier !== undefined && this.lastIdentifier.length > 0 &&
+               !this._isWhitespace(this.sql[this.i - 1]) &&
+               _stringTypePrefixes.has(this.lastIdentifier.toUpperCase())) {
+                // (for cases like N'...' which should all be replaced with ?)
+                this.result = this.result.slice(0, -this.lastIdentifier.length);
+            }
+            this.result += '?';
+        }
+        this.i++;
+        const len = this.sql.length;
+        while (this.i < len) {
+            if (this.sql[this.i] === quoteChar) {
+                this.i++;
+                if (this.sql[this.i] === quoteChar) {
+                    // Escaped quote
+                } else {
+                    break;
+                }
+            }
+            this.i++;
+        }
+        if(!copyToResult) {
+            // i is now one past the end of the quoted string
+            // skip over 'string' we just added to result, and start the next part of sql to append to result.
+            this.iToAppendToResult = this.i;
+        }
+        this.lastIdentifier = undefined;
+        this.lastTokenValueOrIdentifier = true;
+    }
+
+    _scanIdentifier() {
+        // scan identifier with beginning with a letter and containing only letters, digits, underscores, #
+        const startOfIdentifier = this.i;
+        this.i++;
+        const len = this.sql.length;
+        while (this.i < len) {
+            const curr = this.sql[this.i];
+            if(curr >= 'a' && curr <= 'z' || curr >= 'A' && curr <= 'Z' ||
+               curr >= '0' && curr <= '9' || curr === '_' || curr === '#') {
+                this.i++;
+            } else {
+                break;
+            }
+        }
+        // i is now one past the end of the quoted identifier
+        this.lastIdentifier = this.sql.slice(startOfIdentifier, this.i);
+        const lastIdentiferLen = this.lastIdentifier.length;
+        if(lastIdentiferLen >= 4 && lastIdentiferLen <= 5 && _trueFalseKeywords.has(this.lastIdentifier.toUpperCase())) {
+            // if the value is TRUE or FALSE, sanitize it as ?
+            // copy sql before the TRUE/FALSE to result, then append ?
+            this.result += `${this.sql.slice(this.iToAppendToResult, startOfIdentifier)}?`;
+            this.iToAppendToResult = this.i;
+            this.lastIdentifier = undefined;
+        }
+        this.lastTokenValueOrIdentifier = true;
+    }
+
+    // return true if a + or - should treated as a binary operator and _not_ part of a number
+    _shouldPlusMinusBeOperator() {
+        if(this.lastTokenValueOrIdentifier) {
+            if(this.lastIdentifier !== undefined && this.lastIdentifier.length > 0 &&
+               _keywordsNextPlusMinusIsPartOfNumber.has(this.lastIdentifier.toUpperCase())) {
+                // The last identifier is a keyword that indicates the next + or -
+                // should be treated as part of a number
+                // (for example "SELECT -1 ... WHERE +2 > col2" should be sanitized as "SELECT ? ... WHERE ? > col2")
+                return false;
+            }
+            // Last token was a ')', string, number, quoted identifier, or non-quoted identifier,
+            // that wasn't a keyword we care about, so treat + or - as a binary operator
+            // (for example "SELECT (col1-1-5)+2" should be sanitized as "SELECT (col1-?-?)+?")
+            return true
+        }
+        // Assume last token was a binary operator, ',' or '(' so treat + or - as part of a number
+        // (for example "WHERE (-2 + -1) < +5" should be sanitized as "WHERE (?-?) < ?")
+        return false;
+    }
+
+    // return true if it was a valid number
+    _scanNumber() {
+        if(this.sql[this.i] === '0') {
+            // handle a hex literal in the form 0x123abc (which should be replaced with ?)
+            const hexMatch = this.sql.slice(this.i).match(/^0[xX][0-9a-fA-F]+/);
+            if (hexMatch) {
+                // copy sql before the hex literal
+                this.result += `${this.sql.slice(this.iToAppendToResult, this.i)}?`;
+                this.i += hexMatch[0].length;
+                this.iToAppendToResult = this.i;
+                this.lastIdentifier = undefined;
+                this.lastTokenValueOrIdentifier = true;
+                return true;
+            }
+        }
+        const numberMatch = this.sql.slice(this.i).match(/^([+-]?\d+(\.\d+)?([eE][+-]?\d+)?|-?\.\d+([eE][+-]?\d+)?)/);
+        if (numberMatch) {
+            // a number literal
+            // copy sql before the number literal
+            this.result += `${this.sql.slice(this.iToAppendToResult, this.i)}?`;
+            this.i += numberMatch[0].length;
+            this.iToAppendToResult = this.i;
+            this.lastIdentifier = undefined;
+            this.lastTokenValueOrIdentifier = true;
+            return true;
+        }
+        return false;
+    }
+
+    sanitize() {
+        const len = this.sql.length;
+        while (this.i < len) {
+            if(this.i > 10000 || this.result.length + this.i - this.iToAppendToResult > 1000) {
+                // This is a maximum sql and result size to reduce performance impact
+                // of sanitizing very large SQL statements.
+                // Note _getSpanNameAndStatus limits result sql to 999.
+                return `${this.result}${this.sql.slice(this.iToAppendToResult, this.i)}…`;
+            }
+            const curr = this.sql[this.i];
+            if (this.sql.startsWith('--', this.i)) {
+                // in single line comment
+                // copy sql before the comment
+                this.result += this.sql.slice(this.iToAppendToResult, this.i);
+                this.i = this.sql.indexOf('\n', this.i);
+                this.iToAppendToResult = this.i; // skip the comment in the next append to result
+                if (this.i === -1) break; // End of string
+            } else if (this.sql.startsWith('/*', this.i)) {
+                // in multi line comment
+                // copy sql before the comment
+                this.result += this.sql.slice(this.iToAppendToResult, this.i);
+                this.i = this.sql.indexOf('*/', this.i + 2);
+                if (this.i === -1) {
+                    this.iToAppendToResult = -1;
+                    break; // End of string
+                }
+                this.i += 2; // Move past */
+                this.iToAppendToResult = this.i; // skip the comment in the next append to result
+            } else if (curr === '?') {
+                // got a value placeholder
+                return this.sql; // Return as is (assume it is already parameterized)
+            } else if (curr === "'") {
+                // in a single quoted string (replace with ?)
+                this._scanQuotedString("'");
+            } else if (curr === '"') {
+                // In double quoted identifier (keep as is)
+                this._scanQuotedString('"');
+            } else if(curr >= 'a' && curr <= 'z' || curr >= 'A' && curr <= 'Z') {
+                // in an undelimited identifier or keyword, (keep as is), sets this.lastIdentifier
+                this._scanIdentifier();
+            } else {
+                // a number, whitespace, operator or invalid character
+                if((curr === '-' || curr === '+')&& this._shouldPlusMinusBeOperator()) {
+                    // treat as subtraction or addition below (not part of a number)
+                } else if(curr === '-' || curr === '+' || (curr >= '0' && curr <= '9') || curr === '.' ) {
+                    // might be a number
+                    if(this._scanNumber()) {
+                        // is actually a number (replaced with ?)
+                        continue;
+                    }
+                    // else (something like ". " or "- ") - treat like a regular character below
+                }
+
+                // white space, operator or invalid character if we get here
+                if(!this._isWhitespace(curr)) {
+                    // if it's not whitespace, then reset lastIdentifier assuming it's an operator
+                    this.lastIdentifier = undefined;
+                    if(curr === ')') {
+                        // a + or - immediately after this must be part of a number
+                        this.lastTokenValueOrIdentifier = true;
+                    } else {
+                        // assume it is a binary operator, ',' or '(' so that
+                        // a + or - immediately after this must be part of a number
+                        this.lastTokenValueOrIdentifier = false;
+                    }
+                }
+                this.i++;
+            }
+        }
+        if(this.iToAppendToResult >= 0) {
+            // append the remaining part of sql to result
+            this.result += this.sql.slice(this.iToAppendToResult);
+        }
+        return this.result;
+    }
+}
+
+function sanitizeSQL(sql) {
+    let sanitizer = new SQLSanitizer(sql);
+    const ret = sanitizer.sanitize();
+    sanitizer = undefined; // free memory used by sanitizer as soon as possible
+    return ret;
+}
+
+
 function _getSpanNameAndStatus(op, sql, conn) {
     // spanName and attributes attempt to follow:
     // https://github.com/open-telemetry/semantic-conventions/blob/main/docs/db/database-spans.md
@@ -74,7 +302,6 @@ function _getSpanNameAndStatus(op, sql, conn) {
     }
     if(typeof(sql) === 'string') {
         // Follow Dynatrace which limits SQL to 1000 characters
-        // TODO: this should be sanitized to remove literal strings, numbers, etc.
         var sql_text = sql.length > 1000 ? sql.substring(0, 999) + '…' : sql;
         spanOptions.attributes['db.query.text'] = sql_text;
     }
@@ -175,6 +402,9 @@ function _executeWrapperFn(thisArg, conn, execFn, op, resultCB, sql) {
     return function (...args) {
         if(thisArg === conn && args.length > 0) {
             sql = args[0];
+            if(typeof(sql) === 'string' && conn._sanitize) {
+                sql = sanitizeSQL(sql);
+            }
         }
         if(typeof(sql) !== 'string') {
             sql = ''; // execute will fail, but need sql for when the error is traced
@@ -210,7 +440,11 @@ function _prepareWrapperFn(conn, prepareFn) {
             cb = args[args.length - 1];
         }
         var sql = args[0];
-        if(typeof(sql) !== 'string') {
+        if(typeof(sql) === 'string') {
+            if(conn._sanitize) {
+                sql = sanitizeSQL(sql);
+            }
+        } else {
             sql = ''; // prepare will fail, but need sql for when the error is traced
         }
         const {spanName, spanOptions} = _getSpanNameAndStatus("prepare", sql, conn);
@@ -232,10 +466,12 @@ function _prepareWrapperFn(conn, prepareFn) {
 }
 
 // destinationInfo is an object with host, port and optionally tenant keys
-function openTelemetryConnection(conn, destinationInfo) {
+// sanitize is a boolean
+function openTelemetryConnection(conn, destinationInfo, sanitize) {
     if(OTel.Tracer === undefined) {
         return conn;
     }
+    conn._sanitize = sanitize;
     if(conn._destinationInfo) {
         // openTelemetryConnection has already been called on conn, use new destinationInfo
         // in case it changed, but don't wrap conn again
@@ -259,4 +495,5 @@ function openTelemetryConnection(conn, destinationInfo) {
     return conn;
 }
 
-module.exports = { openTelemetryConnection, isOpenTelemetryEnabled };
+// export sanitizeSQL for testing
+module.exports = { openTelemetryConnection, isOpenTelemetryEnabled, sanitizeSQL };
