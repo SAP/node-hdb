@@ -14,7 +14,15 @@ jobs:
     runs-on: [self-hosted, solinas]
     strategy:
       matrix:
-        node-version: ['20', '22', '24', '26']
+        include:
+          - node-version: '20'
+            enable_opentel: '1'
+          - node-version: '22'
+            enable_opentel: ''
+          - node-version: '24'
+            enable_opentel: '1'
+          - node-version: '26'
+            enable_opentel: ''
       fail-fast: false
       max-parallel: 1
     permissions:
@@ -51,8 +59,15 @@ jobs:
           echo "Listing files in the repository:"
           ls -l ${{ github.workspace }}
       - run: npm install
+      - name: Install MockDynatraceSDK
+        run: npm install ./test/MockDynatraceSDK
+      - name: Install MockOpenTelemetryAPI
+        run: npm install ./test/MockOpenTelemetryAPI
       - name: Run tests
+        env:
+          ENABLE_NODE_OPENTEL_TESTS: ${{ matrix.enable_opentel }}
         run: |
           echo "Running tests..."
+          env | sort
           make test
       - run: echo "🍏 This job's status is ${{ job.status }}."
