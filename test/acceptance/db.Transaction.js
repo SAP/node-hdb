@@ -144,6 +144,105 @@ describeRemoteDB('db', function () {
       ], done);
     });
 
+    it('should exec COMMIT as a SQL statement without error', function (done) {
+      async.series([
+        function disableAutoCommit(cb) {
+          client.setAutoCommit(false);
+          cb();
+        },
+        function insert(cb) {
+          client.exec("insert into NUMBERS values (500, 'five-hundred')", function (err, affectedRows) {
+            if (err) return cb(err);
+            affectedRows.should.equal(1);
+            cb();
+          });
+        },
+        function commitViaSql(cb) {
+          client.exec('COMMIT', cb);
+        },
+        function enableAutoCommit(cb) {
+          client.setAutoCommit(true);
+          cb();
+        },
+        function verify(cb) {
+          client.exec("select * from NUMBERS where A = 500", function (err, rows) {
+            if (err) return cb(err);
+            rows.should.have.length(1);
+            cb();
+          });
+        },
+        function cleanup(cb) {
+          client.exec("delete from NUMBERS where A = 500", cb);
+        }
+      ], done);
+    });
+
+    it('should exec ROLLBACK as a SQL statement without error', function (done) {
+      async.series([
+        function disableAutoCommit(cb) {
+          client.setAutoCommit(false);
+          cb();
+        },
+        function insert(cb) {
+          client.exec("insert into NUMBERS values (600, 'six-hundred')", function (err, affectedRows) {
+            if (err) return cb(err);
+            affectedRows.should.equal(1);
+            cb();
+          });
+        },
+        function rollbackViaSql(cb) {
+          client.exec('ROLLBACK', cb);
+        },
+        function enableAutoCommit(cb) {
+          client.setAutoCommit(true);
+          cb();
+        },
+        function verify(cb) {
+          client.exec("select * from NUMBERS where A = 600", function (err, rows) {
+            if (err) return cb(err);
+            rows.should.have.length(0);
+            cb();
+          });
+        }
+      ], done);
+    });
+
+    it('should exec SAVEPOINT as a SQL statement without error', function (done) {
+      async.series([
+        function disableAutoCommit(cb) {
+          client.setAutoCommit(false);
+          cb();
+        },
+        function savepointViaSql(cb) {
+          client.exec('SAVEPOINT my_savepoint', cb);
+        },
+        function insert(cb) {
+          client.exec("insert into NUMBERS values (700, 'seven-hundred')", function (err, affectedRows) {
+            if (err) return cb(err);
+            affectedRows.should.equal(1);
+            cb();
+          });
+        },
+        function rollbackToSavepoint(cb) {
+          client.exec('ROLLBACK TO SAVEPOINT my_savepoint', cb);
+        },
+        function commitViaSql(cb) {
+          client.exec('COMMIT', cb);
+        },
+        function enableAutoCommit(cb) {
+          client.setAutoCommit(true);
+          cb();
+        },
+        function verify(cb) {
+          client.exec("select * from NUMBERS where A = 700", function (err, rows) {
+            if (err) return cb(err);
+            rows.should.have.length(0);
+            cb();
+          });
+        }
+      ], done);
+    });
+
     it('should rollback an update and preserve original data', function (done) {
       async.series([
         function disableAutoCommit(cb) {

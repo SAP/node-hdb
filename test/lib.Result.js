@@ -132,6 +132,39 @@ describe('Lib', function () {
       });
     });
 
+    it('should handle a COMMIT function code', function (done) {
+      var result = createResult();
+      var reply = {
+        functionCode: FunctionCode.COMMIT
+      };
+      result.handle(null, reply, function (err) {
+        (!err).should.be.ok();
+        done();
+      });
+    });
+
+    it('should handle a ROLLBACK function code', function (done) {
+      var result = createResult();
+      var reply = {
+        functionCode: FunctionCode.ROLLBACK
+      };
+      result.handle(null, reply, function (err) {
+        (!err).should.be.ok();
+        done();
+      });
+    });
+
+    it('should handle a SAVEPOINT function code', function (done) {
+      var result = createResult();
+      var reply = {
+        functionCode: FunctionCode.SAVEPOINT
+      };
+      result.handle(null, reply, function (err) {
+        (!err).should.be.ok();
+        done();
+      });
+    });
+
     it('should return rowsAffected on insert error', function (done) {
       var result = createResult();
       var insError = new Error('insert error');

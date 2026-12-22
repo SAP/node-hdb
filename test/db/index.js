@@ -36,7 +36,7 @@ try {
 
 function getOptions(testOptions) {
   // Create a shallow copy of the options to avoid persisting options across tests
-  var optionsCopy = options || localOptions;
+  var optionsCopy = Object.assign({}, options || localOptions);
   return libUtil.extend(optionsCopy, testOptions);
 }
 

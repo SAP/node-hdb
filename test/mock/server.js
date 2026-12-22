@@ -26,6 +26,7 @@ var Segment = lib.reply.Segment;
 
 var Part = lib.reply.Part;
 var Fields = lib.data[PartKind.AUTHENTICATION];
+var ConnectOption = lib.common.ConnectOption;
 var MAX_PACKET_SIZE = lib.common.MAX_PACKET_SIZE;
 
 var DATA = {};
@@ -188,6 +189,24 @@ function handleConnect(msg) {
     serverProof
   ]);
   segment.push(part);
+
+  // Add CLIENT_DISTRIBUTION_MODE back in the reply so the client can read the
+  // negotiated mode from the CONNECT reply.
+  var requestOptionsPart = msg.parts.filter(isKind.bind(PartKind.CONNECT_OPTIONS))[0];
+  if (requestOptionsPart) {
+    var requestOptions = lib.data[PartKind.CONNECT_OPTIONS].read(requestOptionsPart);
+    var distMode = (requestOptions || []).filter(function (opt) {
+      return opt.name === ConnectOption.CLIENT_DISTRIBUTION_MODE;
+    })[0];
+    if (distMode) {
+      var replyOptionsPart = new Part(PartKind.CONNECT_OPTIONS);
+      lib.data[PartKind.CONNECT_OPTIONS].write(replyOptionsPart, [
+        {name: distMode.name, type: distMode.type, value: distMode.value}
+      ]);
+      segment.push(replyOptionsPart);
+    }
+  }
+
   return segment;
 }
 

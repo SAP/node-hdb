@@ -254,6 +254,63 @@ function createResultSetWithoutLob(options) {
   return createResultSet(rsd, chunks, options);
 }
 
+function createOneChunkResultSet(options) {
+  var rsd = {
+    id: new Buffer([1, 0, 0, 0, 0, 0, 0, 0]),
+    metadata: [{
+      dataType: TypeCode.SMALLINT,
+      columnDisplayName: 'SMALLINT'
+    }],
+    data: {
+      argumentCount: 5,
+      attributes: PartAttributes.LAST_PACKET |
+        PartAttributes.RESULT_SET_CLOSED,
+      kind: 5,
+      buffer: Buffer.concat([
+        writeInt(1), writeInt(2), writeInt(3),
+        writeInt(4), writeInt(5)
+      ])
+    }
+  };
+  return createResultSet(rsd, undefined, options);
+}
+
+function createResultSetWithRepeats(options) {
+  // Buffer with small int encodings for 1 - 32
+  var buffer32 = Buffer.concat(Array.from(Array(32).keys()).map(function (value) {
+    return writeInt(value + 1);
+  }));
+  var rsd = {
+    id: new Buffer([1, 0, 0, 0, 0, 0, 0, 0]),
+    metadata: [{
+      dataType: TypeCode.SMALLINT,
+      columnDisplayName: 'SMALLINT'
+    }],
+    data: {
+      argumentCount: 32,
+      attributes: 0,
+      buffer: buffer32
+    }
+  };
+  var chunks = [{
+    argumentCount: 32,
+    attributes: 0,
+    buffer: buffer32
+  }, {
+    argumentCount: 32,
+    attributes: 0,
+    buffer: buffer32
+  }, {
+    argumentCount: 4,
+    attributes: PartAttributes.LAST_PACKET |
+      PartAttributes.RESULT_SET_CLOSED,
+    buffer: Buffer.concat([
+      writeInt(97), writeInt(98), writeInt(99), writeInt(100)
+    ])
+  }];
+  return createResultSet(rsd, chunks, options);
+}
+
 describe('Lib', function () {
 
   describe('#ResultSet', function () {
@@ -572,6 +629,100 @@ describe('Lib', function () {
           done();
         }
       });
+    });
+
+    it('should get row count without fetch all for one chunk result set', function (done) {
+      var rs = createOneChunkResultSet();
+      rs.getRowCount().should.equal(5);
+      rs.fetch(function (err, rows) {
+        if (err) done(err);
+        rows.should.eql([{
+          SMALLINT: 1,
+        }, {
+          SMALLINT: 2,
+        }, {
+          SMALLINT: 3,
+        }, {
+          SMALLINT: 4,
+        }, {
+          SMALLINT: 5,
+        }]);
+        rs.finished.should.be.true;
+        rs.closed.should.be.true;
+        done();
+      });
+    });
+
+    it('should not get row count until last chunk is received', function (done) {
+      var rs = createResultSetWithRepeats();
+      rs.getRowCount().should.equal(-1);
+      rs.fetch(function (err, rows) {
+        if (err) done(err);
+        var expectedRows = [];
+        for (var i = 0; i < 100; i++) {
+          if (i >= 96) {
+            expectedRows.push({SMALLINT: i + 1});
+          } else {
+            expectedRows.push({SMALLINT: (i % 32) + 1});
+          }
+        }
+        rows.should.eql(expectedRows);
+        rs.finished.should.be.true;
+        rs.closed.should.be.true;
+        rs.getRowCount().should.equal(100);
+        done();
+      });
+    });
+
+    it('should count all rows in getRowCount when a fetch reply arrives while paused', function (done) {
+      /* jshint bitwise:false */
+      // Regression test for a bug where _curRows was previously undercounted when receiveData
+      // fires while _running is false and the data is buffered in this._data.
+      const rsd = {
+        id: new Buffer([1, 0, 0, 0, 0, 0, 0, 0]),
+        metadata: [{dataType: TypeCode.SMALLINT, columnDisplayName: 'SMALLINT'}],
+        data: null
+      };
+      const chunk1 = {
+        argumentCount: 5,
+        attributes: 0,
+        buffer: Buffer.concat([writeInt(1), writeInt(2), writeInt(3), writeInt(4), writeInt(5)])
+      };
+      const chunk2 = {
+        argumentCount: 3,
+        attributes: PartAttributes.LAST_PACKET | PartAttributes.RESULT_SET_CLOSED,
+        buffer: Buffer.concat([writeInt(6), writeInt(7), writeInt(8)])
+      };
+
+      const connection = new ConnectionMock(rsd.id, [chunk1, chunk2]);
+      const rs = ResultSet.create(connection, rsd);
+
+      // Override fetchNext: on the first fetch, pause the ResultSet before the
+      // callback fires so receiveData sees _running=false and stores in this._data.
+      // setImmediate is FIFO, so originalFetchNext's setImmediate (which calls cb)
+      // fires before our setImmediate (which calls resume), matching the race.
+      let fetchCount = 0;
+      const originalFetchNext = connection.fetchNext.bind(connection);
+      connection.fetchNext = function (options, cb) {
+        fetchCount++;
+        if (fetchCount === 1) {
+          rs.pause();
+          originalFetchNext(options, cb);
+          setImmediate(function () {
+            rs.resume();
+          });
+        } else {
+          originalFetchNext(options, cb);
+        }
+      };
+
+      rs.on('data', function () {});
+      rs.once('close', function () {
+        rs.getRowCount().should.equal(8);
+        done();
+      });
+
+      rs.resume();
     });
 
   });

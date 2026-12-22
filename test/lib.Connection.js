@@ -23,6 +23,7 @@ const FunctionCode = lib.common.FunctionCode;
 const SegmentKind = lib.common.SegmentKind;
 const ErrorLevel = lib.common.ErrorLevel;
 const PartKind = lib.common.PartKind;
+const ClientDistributionMode = lib.common.ClientDistributionMode;
 const Compressor = lib.Compressor;
 const DataFormatVersion = lib.common.DataFormatVersion;
 const {
@@ -460,17 +461,17 @@ describe('Lib', function () {
         }
         return reply;
       };
-      connection.receive(new Buffer('noError'), function (err, reply) {
+      connection.receive(new Buffer('noError'), null, function (err, reply) {
         (!!err).should.be.not.ok();
         reply.should.equal(replies.noError);
       });
-      connection.receive(new Buffer('errorSegment'), function (err) {
+      connection.receive(new Buffer('errorSegment'), null, function (err) {
         err.should.equal(replies.errorSegment.error);
       });
-      connection.receive(new Buffer('parseError'), function (err) {
+      connection.receive(new Buffer('parseError'), null, function (err) {
         err.should.equal(replies.parseError);
       });
-      connection.receive(new Buffer('transactionError'), function (err) {
+      connection.receive(new Buffer('transactionError'), null, function (err) {
         err.code.should.equal('EHDBTX');
       });
     });
@@ -743,7 +744,7 @@ describe('Lib', function () {
       connection._parseReplySegment = function parseReplySegment() {
         return replySegment;
       };
-      connection.receive(new Buffer(0), function (err, reply) {
+      connection.receive(new Buffer(0), null, function (err, reply) {
         (!!err).should.be.not.ok();
         reply.should.equal(replySegment);
       });
@@ -969,17 +970,17 @@ describe('Lib', function () {
           ];
 
           const testConn = createConnection();
-          // TODO: replace testConn.port by the desired pconn.port
-          testConn.port = validTopologyUpdateRecord1.port;
+          const mockPconn = { _location: { _port: validTopologyUpdateRecord1.port } };
+          testConn._distributionMode = ClientDistributionMode.STATEMENT;
           testConn._systemInfo._locations.should.be.empty();
           testConn._systemInfo._volumeIdSet.size.should.equal(0);
           testConn._ignoreTopology.should.equal(IgnoreTopologyEnum.IgnoreTopology_NotIgnoring);
 
-          testConn._updateTopology(testTopologyUpdateRecords);
+          testConn._updateTopology(testTopologyUpdateRecords, mockPconn);
           testConn._systemInfo._locations.should.be.empty();
           testConn._systemInfo._volumeIdSet.size.should.equal(0);
           testConn._ignoreTopology.should.equal(IgnoreTopologyEnum.IgnoreTopology_InvalidTopology);
-          // TODO: check whether _distributionMode is set to OFF
+          testConn._distributionMode.should.equal(ClientDistributionMode.OFF);
         });
 
         it("should add or update topology if all topology update are valid and no bad topology", function () {
@@ -989,13 +990,12 @@ describe('Lib', function () {
           ];
 
           const testConn = createConnection();
-          // TODO: replace testConn.port by the desired pconn.port
-          testConn.port = validTopologyUpdateRecord1.port;
+          const mockPconn = { _location: { _port: validTopologyUpdateRecord1.port } };
           testConn._systemInfo._locations.should.be.empty();
           testConn._systemInfo._volumeIdSet.size.should.equal(0);
           testConn._ignoreTopology.should.equal(IgnoreTopologyEnum.IgnoreTopology_NotIgnoring);
 
-          testConn._updateTopology(testTopologyUpdateRecords);
+          testConn._updateTopology(testTopologyUpdateRecords, mockPconn);
           testConn._systemInfo._locations.should.have.length(2);
           testConn._systemInfo._volumeIdSet.size.should.equal(2);
           testConn._systemInfo._locations[0]._host.should.equal("myhostname");
@@ -1020,13 +1020,12 @@ describe('Lib', function () {
           ];
 
           const testConn = createConnection();
-          // TODO: replace testConn.port by the desired pconn.port
-          testConn.port = validTopologyUpdateRecord1.port;
+          const mockPconn = { _location: { _port: validTopologyUpdateRecord1.port } };
           testConn._systemInfo._locations.should.be.empty();
           testConn._systemInfo._volumeIdSet.size.should.equal(0);
           testConn._ignoreTopology.should.equal(IgnoreTopologyEnum.IgnoreTopology_NotIgnoring);
 
-          testConn._updateTopology(testTopologyUpdateRecords);
+          testConn._updateTopology(testTopologyUpdateRecords, mockPconn);
           testConn._systemInfo._locations.should.have.length(0);
           testConn._systemInfo._volumeIdSet.size.should.equal(0);
           testConn._ignoreTopology.should.equal(IgnoreTopologyEnum.IgnoreTopology_InvalidTopology);
@@ -1045,7 +1044,7 @@ describe('Lib', function () {
             return reply;
           };
           testConn.is_updateTopologyCalled.should.be.false();
-          testConn.receive(Buffer.alloc(0), function () {
+          testConn.receive(Buffer.alloc(0), null, function () {
             testConn.is_updateTopologyCalled.should.be.true();
           });
         });
